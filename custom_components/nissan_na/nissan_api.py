@@ -999,11 +999,12 @@ class SmartcarApiClient:
                 continue
             sig_status = attrs.get("status") or {}
             if sig_status.get("value") != "SUCCESS":
-                # When Smartcar's latest read fails upstream (the OEM), the
-                # signal still carries the last good body (meta.retrievedAt).
-                # Keep it: otherwise a restart during an OEM outage leaves the
-                # entities unknown. Permission/compatibility errors stay out.
-                if (sig_status.get("error") or {}).get("type") != "UPSTREAM":
+                # When the latest read fails, at the OEM (UPSTREAM) or at
+                # Smartcar itself (SERVER), the signal still carries the last
+                # good body (meta.retrievedAt). Keep it: otherwise a restart
+                # during an outage leaves the entities unknown.
+                err_type = (sig_status.get("error") or {}).get("type")
+                if err_type in (None, "PERMISSION", "COMPATIBILITY"):
                     continue
             body = attrs.get("body")
             if body:

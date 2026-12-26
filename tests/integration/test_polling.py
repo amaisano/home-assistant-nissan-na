@@ -13,6 +13,7 @@ import copy
 from datetime import timedelta
 
 import httpx
+import pytest
 import respx
 from homeassistant import config_entries
 from homeassistant.data_entry_flow import FlowResultType
@@ -101,25 +102,27 @@ async def test_refreshes_fetch_once_and_skip_disabled_sensors(hass, caplog):
     assert await hass.config_entries.async_unload(entry.entry_id)
 
 
-def _upstream_err(code, body):
-    """Shape of a live Ariya signal on 2026-10-30 08:29 while Nissan was failing."""
+def _read_err(code, body, err_type):
+    """Shape of a live Ariya signal while reads fail (UPSTREAM 2026-10-30, SERVER 2026-12-25)."""
     return {"id": code, "type": "signal",
             "attributes": {"code": code, "body": body, "status": {"value": "ERROR", "error": {
-                "type": "UPSTREAM", "code": "KNOWN_ISSUE", "title": "Known Issue",
+                "type": err_type, "code": "KNOWN_ISSUE", "title": "Known Issue",
                 "detail": "Smartcar received an error from an upstream source. Please retry your request at a later time.",
                 "resolution": {"type": "RETRY_LATER"}}}},
             "meta": {"ingestedAt": "2026-10-30T12:29:54.372Z", "retrievedAt": "2026-10-30T11:58:33.593Z",
                      "oemUpdatedAt": "2026-10-30T11:58:02.000Z"}}
 
 
+@pytest.mark.parametrize("err_type", ["UPSTREAM", "SERVER"])
 @respx.mock
-async def test_upstream_error_keeps_last_good_body(hass):
+async def test_read_error_keeps_last_good_body(hass, err_type):
     snap = copy.deepcopy(LIVE_SNAPSHOT)
     replace = {
-        "tractionbattery-stateofcharge": _upstream_err("tractionbattery-stateofcharge", {"value": 77, "unit": "percent"}),
-        "closure-islocked": _upstream_err("closure-islocked", {"value": True}),
+        "tractionbattery-stateofcharge": _read_err("tractionbattery-stateofcharge", {"value": 77, "unit": "percent"}, err_type),
+        "closure-islocked": _read_err("closure-islocked", {"value": True}, err_type),
     }
     snap["data"] = [replace.get(s["attributes"]["code"], s) for s in snap["data"]]
+    snap["data"].append(_read_err("charge-ischargingcableconnected", {"value": True}, err_type))
     # A permission error must not be trusted even if it carries a body
     for s in snap["data"]:
         if s["attributes"]["code"] == "odometer-traveleddistance":
@@ -141,6 +144,8 @@ async def test_upstream_error_keeps_last_good_body(hass):
     assert hass.states.get(BATTERY).state == "77"
     lock = [s for s in hass.states.async_all("lock")][0]
     assert lock.state == "locked"
+    cable = [s for s in hass.states.async_all("binary_sensor") if "cable_plugged_in" in s.entity_id]
+    assert [c.state for c in cable] == ["on"]
     odo = hass.states.get("sensor.2024_nissan_leaf_odometer")
     assert odo is None or odo.state == "unknown"
     assert await hass.config_entries.async_unload(entry.entry_id)
