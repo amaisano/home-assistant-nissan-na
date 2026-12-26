@@ -2,6 +2,14 @@
 
 All notable changes to this project will be documented in this file.
 
+## [0.21.9.5] - 2026-12-25 (fork: amaisano)
+
+### Fixed
+
+- **Smartcar outages no longer blank the entities.** 0.21.9.3 kept the last good body for `ERROR`/`UPSTREAM` signals only;
+  Smartcar's own failures (`ERROR`/`SERVER`) carry it too, and were still dropped, so a restart left every entity
+  `unknown`. All read failures now keep the last good value; permission and compatibility errors are still ignored.
+
 ## [0.21.9.4] - 2026-11-01 (fork: amaisano)
 
 ### Fixed
