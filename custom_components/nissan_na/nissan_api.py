@@ -598,7 +598,7 @@ class SmartcarApiClient:
                             self._permission_denied_signals[vehicle_id] = (
                                 permission_codes
                             )
-                            _LOGGER.warning(
+                            _LOGGER.debug(
                                 "Vehicle %s: %d signal(s) have PERMISSION errors: %s",
                                 vehicle_id,
                                 len(permission_codes),

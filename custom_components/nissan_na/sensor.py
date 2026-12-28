@@ -13,7 +13,8 @@ from homeassistant.core import callback
 from homeassistant.helpers import entity_registry as er
 from homeassistant.helpers.dispatcher import async_dispatcher_connect
 
-from .const import CONF_UNIT_SYSTEM, DOMAIN, UNIT_SYSTEM_METRIC
+from .binary_sensor import _binary_ids_for_codes
+from .const import CONF_UNIT_SYSTEM, DOMAIN, PLATFORMS, UNIT_SYSTEM_METRIC
 from .unit_conversion import convert_value, get_display_unit
 
 _LOGGER = logging.getLogger(__name__)
@@ -417,6 +418,100 @@ def async_push_status_to_sensors(data: dict, vehicle_id: str, status: dict) -> i
     return updated
 
 
+# Signals read by entities outside SENSOR_DEFINITIONS / BINARY_SENSOR_DEFINITIONS,
+# or missing from API_SIGNAL_TO_DEFINITION_MAP -> unique_id suffixes
+_EXTRA_SIGNAL_ENTITIES = {
+    "closure-islocked": ("door_lock",),
+    "location-preciselocation": ("location",),
+    "charge-ischarging": ("charging_switch",),
+    "charge-amperage": ("charge.amperage",),
+    "charge-chargelimits": ("charge.limit", "charge_limit"),
+}
+
+
+def _entity_keys_for_signal(code: str) -> set:
+    """Return the unique_id suffixes of every entity a signal code can feed."""
+    return (
+        map_available_signals([code])
+        | _binary_ids_for_codes([code])
+        | set(_EXTRA_SIGNAL_ENTITIES.get(code.lower(), ()))
+    )
+
+
+def _signal_feeds_enabled_entity(hass, vin: str, code: str, new_sensors) -> bool:
+    """Return True if an enabled entity depends on the signal.
+
+    An entity counts when it is in the registry and not disabled, or when it is
+    a sensor being created right now (first setup: not in the registry yet).
+    """
+    registry = er.async_get(hass)
+    for key in _entity_keys_for_signal(code):
+        registered = False
+        for platform in PLATFORMS:
+            entity_id = registry.async_get_entity_id(platform, DOMAIN, f"{vin}_{key}")
+            if entity_id is None:
+                continue
+            if platform == "sensor":
+                registered = True
+            entry = registry.async_get(entity_id)
+            if entry is not None and entry.disabled_by is None:
+                return True
+        if not registered and key in new_sensors:
+            return True
+    return False
+
+
+def _update_permission_notification(hass, vehicle, client, new_sensors) -> None:
+    """Create or clear the re-authorization notification for a vehicle.
+
+    Smartcar also reports PERMISSION for signals the user never selected, and
+    keeps serving that result after they are deselected, so a refused signal
+    that no enabled entity needs is only logged at debug level.
+    """
+    refused = client.get_permission_denied_signals(vehicle.id)
+    needed = [
+        code
+        for code in refused
+        if _signal_feeds_enabled_entity(hass, vehicle.vin, code, new_sensors)
+    ]
+    unused = [code for code in refused if code not in needed]
+    if unused:
+        _LOGGER.debug(
+            "Vehicle %s: ignoring %d refused signal(s) no enabled entity uses: %s",
+            vehicle.id,
+            len(unused),
+            unused,
+        )
+
+    notif_id = f"nissan_na_permission_{vehicle.id}"
+    if not needed:
+        # Clear any stale notification from a previous run
+        # (e.g. after successful reauth).
+        async_dismiss_notification(hass, notif_id)
+        return
+
+    signals_str = "\n".join(f"- `{s}`" for s in needed)
+    async_create_notification(
+        hass,
+        (
+            f"**{len(needed)} signal(s) aren't permitted** "
+            f"by your Smartcar connection:\n\n{signals_str}\n\n"
+            "In the Smartcar Dashboard, select them under **Configuration"
+            " → Vehicle access** and **Publish**, then reconnect the"
+            " vehicle through Smartcar Connect (a reconnect replaces the"
+            " granted permissions). Then reload this integration."
+        ),
+        title="Nissan NA — Re-authorization Required",
+        notification_id=notif_id,
+    )
+    _LOGGER.warning(
+        "Vehicle %s: %d signal(s) need re-authorization: %s",
+        vehicle.id,
+        len(needed),
+        needed,
+    )
+
+
 async def async_setup_entry(hass, config_entry, async_add_entities, rebuild_mode=False):
     """
     Set up Nissan NA sensors for each vehicle and status data point.
@@ -495,36 +590,6 @@ async def async_setup_entry(hass, config_entry, async_add_entities, rebuild_mode
                 vehicle.id,
                 err,
             )
-
-        # Notify the user about signals that need re-authorization.
-        # get_vehicle_status() and get_vehicle_signals() both populate the cache.
-        permission_denied = client.get_permission_denied_signals(vehicle.id)
-        notif_id = f"nissan_na_permission_{vehicle.id}"
-        if permission_denied:
-            signals_str = "\n".join(f"- `{s}`" for s in permission_denied)
-            async_create_notification(
-                hass,
-                (
-                    f"**{len(permission_denied)} signal(s) aren't permitted** "
-                    f"by your Smartcar connection:\n\n{signals_str}\n\n"
-                    "In the Smartcar Dashboard, select them under **Configuration"
-                    " → Vehicle access** and **Publish**, then reconnect the"
-                    " vehicle through Smartcar Connect (a reconnect replaces the"
-                    " granted permissions). Then reload this integration."
-                ),
-                title="Nissan NA — Re-authorization Required",
-                notification_id=notif_id,
-            )
-            _LOGGER.warning(
-                "Vehicle %s: %d signal(s) need re-authorization: %s",
-                vehicle.id,
-                len(permission_denied),
-                permission_denied,
-            )
-        else:
-            # Clear any stale notification from a previous run
-            # (e.g. after successful reauth).
-            async_dismiss_notification(hass, notif_id)
 
         # Initialize tracking dict for this vehicle
         if vehicle.id not in data["sensors"]:
@@ -661,6 +726,12 @@ async def async_setup_entry(hass, config_entry, async_add_entities, rebuild_mode
                 added_count += 1
             else:
                 skipped_count += 1
+
+        # Tell the user about refused signals, but only those an enabled entity
+        # needs (checked here so the sensors created above count).
+        _update_permission_notification(
+            hass, vehicle, client, data["sensors"][vehicle.id]
+        )
 
         # Log sensor creation summary for this vehicle
         total_sensors = len(data["sensors"][vehicle.id])
