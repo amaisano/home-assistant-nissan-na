@@ -2,6 +2,14 @@
 
 All notable changes to this project will be documented in this file.
 
+## [0.21.9.6] - 2026-12-28 (fork: amaisano)
+
+### Fixed
+
+- **"Re-authorization Required" no longer appears for signals nothing uses.** Smartcar reports a permission error for
+  signals that were never selected, and keeps returning it after they are deselected, so the notification came back on
+  every restart. It now lists only refused signals that an enabled entity depends on; the rest are logged at debug level.
+
 ## [0.21.9.5] - 2026-12-25 (fork: amaisano)
 
 ### Fixed
